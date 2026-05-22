@@ -1,0 +1,94 @@
+@startuml flujo_cliente
+title Flujo de Atención al Estudiante — Centro de Idiomas
+
+skinparam backgroundColor #FAFAFA
+skinparam roundcorner 8
+skinparam ActivityBackgroundColor #E8F4FD
+skinparam ActivityBorderColor #1F77B4
+skinparam ActivityDiamondBackgroundColor #FFF3CD
+skinparam ActivityDiamondBorderColor #B58900
+
+|Estudiante (WhatsApp)|
+start
+:Envía mensaje al número del centro;
+
+|WhatsApp Cloud API (Meta)|
+:Entrega webhook al túnel ngrok;
+
+|Ngrok (whatsapp)|
+:Reenvía al webhook_whatsapp:8000;
+
+|webhook_whatsapp|
+:Verifica firma sha256 (WHATSAPP_APP_SECRET);
+:Encola payload en Redis 'whatsapp_in';
+
+|Core (worker_wa)|
+:Lee mensaje desde Redis;
+:GuardAgent → valida contenido y origen;
+if (¿bloqueado?) then (sí)
+    :Descartar y loguear;
+    stop
+endif
+
+:IdentifierAgent → identifica al estudiante;
+note right
+  - Consulta `students` por whatsapp_number
+  - Si no existe, lo crea (sólo nombre + número)
+end note
+
+:NexusAgent → clasifica intención;
+switch (intent)
+case (consulta_oferta)
+  :QueryAgent → secciones ABIERTAS con cupos;
+case (consulta_precio)
+  :QueryAgent + KnowledgeAgent → precios + descuentos;
+case (solicitar_matricula)
+  :Pide DNI si falta;
+  :QueryAgent → busca sección;
+  :Crea enrollment PENDIENTE;
+  :PaymentAgent → genera link MP (MAT_<id>);
+case (solicitar_pago)
+  :Busca matrícula PENDIENTE;
+  :PaymentAgent → genera link MP;
+case (consultar_mi_estado)
+  :QueryAgent → enrollment activa;
+case (consultar_servicios)
+  :KnowledgeAgent → RAG (políticas);
+endswitch
+
+:WriterAgent → redacta respuesta WhatsApp;
+
+|whatsapp_sender|
+:POST https://graph.facebook.com/v18.0/.../messages;
+
+|Estudiante (WhatsApp)|
+:Recibe respuesta del centro;
+
+== Flujo de confirmación de pago (asíncrono) ==
+
+|Estudiante|
+:Paga el link de MercadoPago;
+
+|MercadoPago|
+:Notifica al webhook (ngrok→webhook_payment:8002);
+
+|webhook_payment|
+:Encola en Redis 'mp_notifications';
+
+|system_payment|
+:Worker consume notificación;
+:Consulta MP /v1/payments/{id};
+:Persiste en `transacciones`;
+:Notifica al Core: POST /webhook-payment;
+
+|Core|
+if (¿status == approved?) then (sí)
+  :Actualiza enrollment → CONFIRMADA;
+  :Incrementa cupo_actual de la sección;
+  :Notifica al estudiante por WhatsApp;
+else (no)
+  :Sólo registra, no confirma;
+endif
+stop
+
+@enduml

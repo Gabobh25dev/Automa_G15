@@ -1,0 +1,145 @@
+@startuml arquitectura
+title Arquitectura — Sistema Multiagente Centro de Idiomas
+
+!define RECTANGLE class
+
+skinparam backgroundColor #FAFAFA
+skinparam componentStyle rectangle
+skinparam ranksep 35
+skinparam nodesep 28
+
+skinparam component {
+  BackgroundColor<<docker>>   #E8F4FD
+  BorderColor<<docker>>       #1F77B4
+  BackgroundColor<<agent>>    #FFF3CD
+  BorderColor<<agent>>        #B58900
+  BackgroundColor<<mcp>>      #E8F8E8
+  BorderColor<<mcp>>          #2CA02C
+  BackgroundColor<<db>>       #F5E8FA
+  BorderColor<<db>>           #8E44AD
+  BackgroundColor<<external>> #FADBD8
+  BorderColor<<external>>     #C0392B
+}
+
+actor "Estudiante" as student
+actor "Administrador" as admin
+
+cloud "Internet" {
+  [WhatsApp Cloud API\n(Meta)] as wa_meta <<external>>
+  [Mercado Pago\nAPI] as mp_api <<external>>
+}
+
+node "Docker host (WSL2 Ubuntu)" {
+
+  package "Túneles públicos" {
+    [ngrok\n(WhatsApp)] as ngrok_wa <<docker>>
+    [ngrok\n(Mercado Pago)] as ngrok_mp <<docker>>
+  }
+
+  package "Microservicios WhatsApp" {
+    [webhook_whatsapp\n:8000] as wh_wa <<docker>>
+    [whatsapp_sender\n:8001] as sender <<docker>>
+  }
+
+  package "Microservicios Payment" {
+    [webhook_payment\n:8002] as wh_pay <<docker>>
+    [system_payment\n:8003] as sys_pay <<docker>>
+  }
+
+  package "AI (LLM)" {
+    [Ollama\nQwen2.5-3B\n:11434] as ai <<docker>>
+  }
+
+  package "Core (FastAPI :8080)" as core_box <<docker>> {
+
+    package "customer_service" {
+      [NexusAgent] as c_nexus <<agent>>
+      [GuardAgent] as c_guard <<agent>>
+      [IdentifierAgent] as c_iden <<agent>>
+      [QueryAgent] as c_query <<agent>>
+      [KnowledgeAgent] as c_know <<agent>>
+      [PaymentAgent] as c_pay <<agent>>
+      [WriterAgent] as c_write <<agent>>
+    }
+
+    package "admin_service" {
+      [NexusAgent\n(admin)] as a_nexus <<agent>>
+      [QueryAgent\n(admin)] as a_query <<agent>>
+      [GuardAgent\n(admin)] as a_guard <<agent>>
+    }
+
+    package "MCP servers" {
+      [McpDatabase] as mcp_db <<mcp>>
+      [McpRouter] as mcp_router <<mcp>>
+      [McpPayments] as mcp_pay <<mcp>>
+      [McpRag] as mcp_rag <<mcp>>
+      [McpMessenger] as mcp_msg <<mcp>>
+      [McpSecurity] as mcp_sec <<mcp>>
+      [McpDateTime] as mcp_dt <<mcp>>
+      [McpWhatsapp] as mcp_wa <<mcp>>
+    }
+  }
+
+  package "Persistencia" {
+    database "db_centro\n(PostgreSQL)" as db_centro <<db>>
+    database "db_payments\n(PostgreSQL)" as db_payments <<db>>
+    database "db_rag\n(PGVector)" as db_rag <<db>>
+    database "Redis" as redis <<db>>
+  }
+}
+
+' ── Tráfico entrante WhatsApp ───────────────────────────────
+student --> wa_meta : mensajes
+admin   --> wa_meta : comandos
+wa_meta --> ngrok_wa : webhook
+ngrok_wa --> wh_wa
+wh_wa --> redis : LPUSH whatsapp_in
+
+' ── Worker WA ───────────────────────────────────────────────
+core_box --> redis  : BRPOP whatsapp_in
+c_nexus --> c_guard
+c_nexus --> c_iden
+c_nexus --> c_query
+c_nexus --> c_know
+c_nexus --> c_pay
+c_nexus --> c_write
+
+a_nexus --> a_guard
+a_nexus --> a_query
+
+' ── Agents ↔ MCP ────────────────────────────────────────────
+c_query --> mcp_db
+a_query --> mcp_db
+c_know  --> mcp_rag
+c_pay   --> mcp_pay
+c_guard --> mcp_sec
+c_write --> mcp_msg
+c_iden  --> mcp_wa
+mcp_db  --> mcp_router
+mcp_router --> mcp_dt
+
+' ── MCP ↔ DBs / servicios ──────────────────────────────────
+mcp_db --> db_centro
+mcp_rag --> db_rag
+mcp_pay --> sys_pay
+mcp_msg --> sender
+
+' ── Pagos ──────────────────────────────────────────────────
+sys_pay --> mp_api
+sys_pay --> db_payments
+mp_api --> ngrok_mp
+ngrok_mp --> wh_pay
+wh_pay --> redis : LPUSH mp_notifications
+sys_pay --> redis : BRPOP mp_notifications
+sys_pay --> core_box : POST /webhook-payment
+
+' ── WhatsApp salida ────────────────────────────────────────
+sender --> wa_meta
+wa_meta --> student
+wa_meta --> admin
+
+' ── LLM ────────────────────────────────────────────────────
+c_nexus --> ai : POST /api/chat
+a_nexus --> ai : POST /api/chat
+
+@enduml

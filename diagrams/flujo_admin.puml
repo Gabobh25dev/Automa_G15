@@ -1,0 +1,71 @@
+@startuml flujo_admin
+title Flujo Administrativo — Centro de Idiomas
+
+skinparam backgroundColor #FAFAFA
+skinparam roundcorner 8
+skinparam ActivityBackgroundColor #E8F8E8
+skinparam ActivityBorderColor #2CA02C
+skinparam ActivityDiamondBackgroundColor #FFF3CD
+skinparam ActivityDiamondBorderColor #B58900
+
+|Administrador (WhatsApp)|
+start
+:Envía comando administrativo;
+note right
+  Ejemplos:
+  - "reporte matriculas"
+  - "reporte ingresos"
+  - "secciones abiertas"
+  - "confirmar matricula 42"
+  - "cancelar matricula 17"
+  - "ayuda"
+end note
+
+|WhatsApp Cloud API|
+:Entrega webhook al túnel ngrok;
+
+|webhook_whatsapp|
+:Verifica firma sha256;
+:Encola en Redis 'whatsapp_in';
+
+|Core (worker_wa)|
+:Lee mensaje;
+:Resuelve `is_admin(phone)` ← ADMIN_PHONES;
+if (¿is_admin?) then (no)
+  :Tratar como estudiante (otro flujo);
+  stop
+endif
+
+:Carga AdminService.NexusAgent;
+:Clasifica intent admin;
+
+switch (comando)
+case (reporte_matriculas)
+  :QueryAgent (admin) → SELECT por estado;
+  :Devuelve totales agregados;
+case (reporte_ingresos)
+  :QueryAgent → SUM(monto-descuento) por mes;
+case (secciones_abiertas)
+  :QueryAgent → secciones ABIERTAS;
+case (confirmar_matricula <id>)
+  :GuardAgent → loguea comando destructivo;
+  :execute_dml → UPDATE enrollments SET estado=CONFIRMADA;
+  :execute_dml → cupo_actual + 1;
+case (cancelar_matricula <id>)
+  :GuardAgent → loguea comando destructivo;
+  :execute_dml → UPDATE enrollments SET estado=CANCELADA;
+case (libre / consulta general)
+  :Pasa al LLM con system_prompt llm_admin.txt;
+  :LLM puede usar MCPs (describe_table, execute_sql);
+endswitch
+
+:WriterAgent (admin) → tabla / métricas formateadas;
+
+|whatsapp_sender|
+:Envía respuesta al admin;
+
+|Administrador (WhatsApp)|
+:Recibe reporte / confirmación;
+stop
+
+@enduml
